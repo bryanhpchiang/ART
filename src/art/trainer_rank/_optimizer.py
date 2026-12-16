@@ -404,6 +404,7 @@ def _new_dynamic_optimizer(
         masters,
         lr=params.learning_rate,
         betas=(params.beta1, params.beta2),
+        eps=params.eps,
         weight_decay=params.weight_decay,
     )
     dynamic = _impl._DynamicOptimizer(optimizer, masters)
