@@ -676,7 +676,9 @@ def prepare_routes(
                     if invalid is not None:
                         inv_gpu = invalid.to(device=device, non_blocking=True)
                         placeholder = torch.arange(topk, dtype=torch.int64, device=device)
-                        gpu_all_layers[:, inv_gpu, :] = placeholder
+                        gpu_all_layers = torch.where(
+                            inv_gpu[None, :, None], placeholder, gpu_all_layers
+                        )
                     gpu_routes_cache[cache_key] = gpu_all_layers
                 layouts[layout] = gpu_all_layers[mapped_layer]
             if multi_visit:

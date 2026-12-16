@@ -5134,7 +5134,8 @@ class TrainerRank:
         if torch.is_grad_enabled() and tensors:
             flags = torch.tensor(
                 [
-                    tensor.is_floating_point() and tensor.requires_grad
+                    tensor.is_floating_point()
+                    and (tensor.requires_grad or hidden_by_row.requires_grad)
                     for tensor in tensors
                 ],
                 device=hidden_by_row.device,
