@@ -3331,8 +3331,10 @@ class TrainerRank:
             return 0
         if positions is not None and any(row.device.type != "cpu" for row in positions):
             positions = None  # Capacity bound without reading device positions.
+        import numpy as np
+
         counts: list[int] = []
-        projected: set[int] = set()
+        selected_rows: list[np.ndarray] = []
         for index, request in enumerate(requests):
             offsets = None
             if request.logits or request.top_k is not None:
@@ -3343,8 +3345,7 @@ class TrainerRank:
                     if lower_bound:
                         count = 0
                 else:
-                    labels = request.target_tokens.to(dtype=torch.long)
-                    valid = (labels != -100).reshape(count, -1).any(dim=1)
+                    valid = (request.target_tokens != -100).reshape(count, -1).any(dim=1)
                     offsets = torch.nonzero(valid, as_tuple=False).reshape(-1)
                     count = int(offsets.numel())
             else:
@@ -3355,15 +3356,21 @@ class TrainerRank:
                 row = positions[index]
                 if offsets is not None:
                     row = row.index_select(0, offsets)
-                for position in row.tolist():
-                    projected.add(int(position))
-                    if len(projected) >= _HEAD_CHUNK_TOKENS and not uncapped:
-                        return _HEAD_CHUNK_TOKENS
-        rows = (
-            (max(counts, default=0) if lower_bound else sum(counts))
-            if positions is None
-            else len(projected)
-        )
+                if row.numel() > 0:
+                    selected_rows.append(row.detach().numpy())
+        if positions is None:
+            rows = max(counts, default=0) if lower_bound else sum(counts)
+        elif not selected_rows:
+            rows = 0
+        else:
+            max_pos = max(int(r.max()) for r in selected_rows)
+            if max_pos < 4_000_000:
+                seen = np.zeros(max_pos + 1, dtype=np.bool_)
+                for r in selected_rows:
+                    seen[r] = True
+                rows = int(np.count_nonzero(seen))
+            else:
+                rows = int(np.unique(np.concatenate(selected_rows)).size)
         return rows if uncapped else min(_HEAD_CHUNK_TOKENS, rows)
 
     def _head_target_chunk_rows(
@@ -5124,17 +5131,19 @@ class TrainerRank:
                     tensors.append(tensor)
         grad_flags = [False for _ in tensors]
         if torch.is_grad_enabled() and tensors:
-            flags = torch.tensor(
-                [
-                    tensor.is_floating_point()
-                    and (tensor.requires_grad or hidden_by_row.requires_grad)
-                    for tensor in tensors
-                ],
-                device=hidden_by_row.device,
-                dtype=torch.int32,
-            )
-            dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)
-            grad_flags = flags.tolist()
+            if hidden_by_row.requires_grad:
+                grad_flags = [tensor.is_floating_point() for tensor in tensors]
+            else:
+                flags = torch.tensor(
+                    [
+                        tensor.is_floating_point() and tensor.requires_grad
+                        for tensor in tensors
+                    ],
+                    device=hidden_by_row.device,
+                    dtype=torch.int32,
+                )
+                dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)
+                grad_flags = flags.tolist()
         needs_grad = iter(grad_flags)
 
         gathered_target_logprobs: list[torch.Tensor | None] | None = None

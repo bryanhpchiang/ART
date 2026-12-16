@@ -361,9 +361,7 @@ class Inkling2Handler(DefaultMoeHandler):
                 source_projection=art_mod,
                 source_lora=lora,
                 output_suffix=f"{proj}.{lora}.weight",
-                pack_layout=(
-                    "expert_rows" if lora == "lora_A" else "rank_major_expert_cols"
-                ),
+                pack_layout="compact_expert_3d",
             )
             for proj, art_mod, _ in MOE_PROJECTION_SPECS
             for lora in ("lora_A", "lora_B")

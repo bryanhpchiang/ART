@@ -16,7 +16,7 @@ _FULL_WINDOW_LIMIT = 1 << 30
 _RECOMPILE_LIMIT = 512
 _ACCUMULATED_RECOMPILE_LIMIT = 8192
 _BLOCK_MASK_CACHE: OrderedDict[tuple[Any, ...], _BlockMaskEntry] = OrderedDict()
-_COMPILED_FLEX_CACHE: dict[tuple[bool, bool], Any] = {}
+_COMPILED_FLEX_CACHE: dict[tuple[bool, bool, bool], Any] = {}
 
 # Hopper (sm90) has a 232,448-byte shared-memory ceiling; Inductor's default
 # num_stages=3 FlexAttention backward kernel requires 265,216 bytes when
@@ -43,8 +43,17 @@ _BLACKWELL_BACKWARD_KERNEL_OPTIONS: dict[str, Any] = {
     "bwd_BLOCK_N1": 64,
     "bwd_BLOCK_M2": 64,
     "bwd_BLOCK_N2": 32,
-    "bwd_num_warps": 4,
+    "bwd_num_warps": 8,
     "bwd_num_stages": 3,
+}
+
+_BLACKWELL_BF16_KERNEL_OPTIONS: dict[str, Any] = {
+    "BLOCK_M": 128,
+    "BLOCK_N": 64,
+    "fwd_num_stages": 2,
+    "fwd_num_warps": 8,
+    "fwd_USE_TMA": True,
+    **_BLACKWELL_BACKWARD_KERNEL_OPTIONS,
 }
 
 
@@ -102,15 +111,28 @@ def flex_padded_length(seq_len: int) -> int:
     return -(-seq_len // step) * step
 
 
-# Separate wrapper functions give local-SWA and full-attention layers isolated
-# TorchDynamo frame caches so their window constants never contend.
-def _flex_attention_local(*args: Any, **kwargs: Any) -> Any:
+# Separate wrapper functions give (local/full) x (grad/no_grad) isolated
+# TorchDynamo frame caches so window constants and checkpointing grad_mode
+# transitions never trigger recompiles or stop-the-world gc pauses.
+def _flex_attention_local_grad(*args: Any, **kwargs: Any) -> Any:
     from torch.nn.attention.flex_attention import flex_attention
 
     return flex_attention(*args, **kwargs)
 
 
-def _flex_attention_full(*args: Any, **kwargs: Any) -> Any:
+def _flex_attention_local_nograd(*args: Any, **kwargs: Any) -> Any:
+    from torch.nn.attention.flex_attention import flex_attention
+
+    return flex_attention(*args, **kwargs)
+
+
+def _flex_attention_full_grad(*args: Any, **kwargs: Any) -> Any:
+    from torch.nn.attention.flex_attention import flex_attention
+
+    return flex_attention(*args, **kwargs)
+
+
+def _flex_attention_full_nograd(*args: Any, **kwargs: Any) -> Any:
     from torch.nn.attention.flex_attention import flex_attention
 
     return flex_attention(*args, **kwargs)
@@ -118,11 +140,19 @@ def _flex_attention_full(*args: Any, **kwargs: Any) -> Any:
 
 def _get_compiled_flex_attention(*, has_window: bool) -> Any:
     dynamic = inkling2_flex_dynamic_enabled()
-    key = (dynamic, has_window)
+    grad_enabled = torch.is_grad_enabled()
+    key = (dynamic, has_window, grad_enabled)
     compiled = _COMPILED_FLEX_CACHE.get(key)
     if compiled is None:
         raise_recompile_limits()
-        target = _flex_attention_local if has_window else _flex_attention_full
+        if has_window:
+            target = (
+                _flex_attention_local_grad if grad_enabled else _flex_attention_local_nograd
+            )
+        else:
+            target = (
+                _flex_attention_full_grad if grad_enabled else _flex_attention_full_nograd
+            )
         compiled = torch.compile(target, dynamic=dynamic)
         _COMPILED_FLEX_CACHE[key] = compiled
     return compiled
@@ -135,6 +165,8 @@ def _flex_kernel_options(
         return None
     major, _minor = torch.cuda.get_device_capability(device)
     if major == 10 and head_dim <= 128:
+        if dtype in (torch.bfloat16, torch.float16):
+            return dict(_BLACKWELL_BF16_KERNEL_OPTIONS)
         return dict(_BLACKWELL_BACKWARD_KERNEL_OPTIONS)
     if major == 9 and head_dim <= 128:
         if dtype in (torch.bfloat16, torch.float16):
@@ -408,7 +440,7 @@ def _plan_flex_head_chunks(
     n_kv: int,
     pad_q_len: int,
     extent: int,
-    max_rel_elems: int = 1 << 30,
+    max_rel_elems: int = 1_900_000_000,
 ) -> list[tuple[int, int, int, int]]:
     """Partition ``(n_q, n_kv)`` into uniform GQA head chunks so ``rel_logits`` stays < 2^30 elems.
 

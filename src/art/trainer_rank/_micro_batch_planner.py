@@ -361,6 +361,7 @@ def _forward_micro_batches(
         item_cache.clear()
 
 
+@_with_planning_inventory
 def _plan_admissible_forward(
     self: TrainerRank,
     requests: Sequence[AnyForwardInput],

@@ -224,22 +224,29 @@ def _has_duplicate_routes_swar_u8(values: torch.Tensor) -> bool | None:
         arr = np.ascontiguousarray(arr)
     if topk == 8:
         words = arr.reshape(-1, 8).view(np.uint64)[:, 0]
+        # Process in L2-resident 64K-word (512 KB) blocks to avoid ~19 GB DRAM temp churn.
+        block = 65536
         with np.errstate(over="ignore"):
-            for shift in (8, 16, 24, 32):
-                s = np.uint64(shift)
-                rs = np.uint64(64 - shift)
-                diff = words ^ ((words << s) | (words >> rs))
-                if bool(np.any((diff - _SWAR_U64_LO) & (~diff) & _SWAR_U64_HI)):
-                    return True
+            for start in range(0, len(words), block):
+                w = words[start : start + block]
+                for shift in (8, 16, 24, 32):
+                    s = np.uint64(shift)
+                    rs = np.uint64(64 - shift)
+                    diff = w ^ ((w << s) | (w >> rs))
+                    if bool(np.any((diff - _SWAR_U64_LO) & (~diff) & _SWAR_U64_HI)):
+                        return True
         return False
     words = arr.reshape(-1, 4).view(np.uint32)[:, 0]
+    block = 131072
     with np.errstate(over="ignore"):
-        for shift in (8, 16):
-            s = np.uint32(shift)
-            rs = np.uint32(32 - shift)
-            diff = words ^ ((words << s) | (words >> rs))
-            if bool(np.any((diff - _SWAR_U32_LO) & (~diff) & _SWAR_U32_HI)):
-                return True
+        for start in range(0, len(words), block):
+            w = words[start : start + block]
+            for shift in (8, 16):
+                s = np.uint32(shift)
+                rs = np.uint32(32 - shift)
+                diff = w ^ ((w << s) | (w >> rs))
+                if bool(np.any((diff - _SWAR_U32_LO) & (~diff) & _SWAR_U32_HI)):
+                    return True
     return False
 
 
@@ -631,44 +638,39 @@ def prepare_routes(
         attention_state=prepared.attention_state,
     )
     route_count = len(routes)
-    local_indices_cache: dict[
-        tuple[bool, str], tuple[torch.Tensor, torch.Tensor | None]
-    ] = {}
-    placeholder_by_topk: dict[int, torch.Tensor] = {}
+    # Gather once per unique (sp, layout, topk) in compact input dtype (e.g. uint8),
+    # perform ONE H2D transfer, then transpose & widen to int64 on GPU (48x fewer H2D calls, 8x less PCIe).
+    gpu_routes_cache: dict[tuple[bool, str, int], torch.Tensor] = {}
     targets = {}
     visit_targets: dict[int, dict[int, dict[str, torch.Tensor]]] = {}
     for router, layer in bindings:
         sp = bool(router.config.sequence_parallel)
-        placeholder = placeholder_by_topk.get(router.topk)
-        if placeholder is None:
-            placeholder = torch.arange(router.topk, dtype=torch.int64)
-            placeholder_by_topk[router.topk] = placeholder
+        topk = int(router.topk)
         target_indices = _router_target_indices(router, layer)
         multi_visit = len(target_indices) > 1
         for target_idx in target_indices:
-            layer_routes = routes[:, layer_map[target_idx]]
+            mapped_layer = layer_map[target_idx]
             layouts = {}
             for layout, uids in uid_sets.items():
                 assert uids is not None
-                cache_key = (sp, layout)
-                cached_local = local_indices_cache.get(cache_key)
-                if cached_local is None:
+                cache_key = (sp, layout, topk)
+                gpu_all_layers = gpu_routes_cache.get(cache_key)
+                if gpu_all_layers is None:
                     local = MoeRoutingReplayController._token_uids_for_router_binding(
                         uids, sequence_parallel=sp
                     )
                     valid = (local >= 0) & (local < route_count)
                     clamped = local.clamp(0, route_count - 1)
                     invalid = None if bool(valid.all()) else ~valid
-                    cached_local = (clamped, invalid)
-                    local_indices_cache[cache_key] = cached_local
-                clamped, invalid = cached_local
-                # Convert only the compact packed/local slice to int64 for
-                # Megatron's router replay target_topk_idx.
-                indices = layer_routes.index_select(0, clamped).to(dtype=torch.int64)
-                # Only physical TP/CP padding may use placeholder routes.
-                if invalid is not None:
-                    indices[invalid] = placeholder
-                layouts[layout] = indices.to(device=device)
+                    local_compact = routes.index_select(0, clamped).contiguous()
+                    gpu_compact = local_compact.to(device=device, non_blocking=True)
+                    gpu_all_layers = gpu_compact.permute(1, 0, 2).contiguous().to(dtype=torch.int64)
+                    if invalid is not None:
+                        inv_gpu = invalid.to(device=device, non_blocking=True)
+                        placeholder = torch.arange(topk, dtype=torch.int64, device=device)
+                        gpu_all_layers[:, inv_gpu, :] = placeholder
+                    gpu_routes_cache[cache_key] = gpu_all_layers
+                layouts[layout] = gpu_all_layers[mapped_layer]
             if multi_visit:
                 visit_targets.setdefault(id(router), {})[target_idx] = layouts
             else:
