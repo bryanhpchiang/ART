@@ -187,11 +187,12 @@ def _guard_optim_step_configuration(
 
     def adam_values(
         value: AdamParams,
-    ) -> tuple[float, float, float, float, float]:
+    ) -> tuple[float, float, float, float, float, float]:
         return (
             value.learning_rate,
             value.beta1,
             value.beta2,
+            value.eps,
             value.weight_decay,
             value.grad_clip_norm,
         )
@@ -448,6 +449,7 @@ def _restore_canonical_optimizer(
             learning_rate=state.config["learning_rate"],
             beta1=state.config["beta1"],
             beta2=state.config["beta2"],
+            eps=state.config.get("eps", 1e-8),
             weight_decay=state.config["weight_decay"],
         ),
         master_params=state.masters,
