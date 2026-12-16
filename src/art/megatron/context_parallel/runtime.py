@@ -2287,6 +2287,13 @@ def _rounded(value: int, multiple: int) -> int:
     return ((int(value) + int(multiple) - 1) // int(multiple)) * int(multiple)
 
 
+def _chunked_rounded(total: int, chunk: int, multiple: int) -> int:
+    if total <= 0:
+        return 0
+    full, rem = divmod(total, chunk)
+    return full * _rounded(chunk, multiple) + (_rounded(rem, multiple) if rem else 0)
+
+
 def _stage_indexer_tile_pairs(
     pieces: list[ProfiledChunkPiece],
     *,
@@ -2307,25 +2314,17 @@ def _stage_indexer_tile_pairs(
         queries[query] = queries.get(query, 0) + k_end - k_start
 
     tile_pairs = 0
+    q_tile = int(profile.query_tile_size)
+    k_tile = int(profile.key_tile_size)
+    max_k = int(profile.indexer_max_k_tokens)
+    ws_elems = int(profile.indexer_score_workspace_elements)
     for (q_start, q_end), k_tokens in queries.items():
         if k_tokens <= 0:
             continue
-        k_chunk = min(k_tokens, int(profile.indexer_max_k_tokens))
-        q_chunk = max(1, int(profile.indexer_score_workspace_elements) // k_chunk)
-        rounded_q = sum(
-            _rounded(
-                min(q_chunk, q_end - start),
-                int(profile.query_tile_size),
-            )
-            for start in range(q_start, q_end, q_chunk)
-        )
-        rounded_k = sum(
-            _rounded(
-                min(k_chunk, k_tokens - start),
-                int(profile.key_tile_size),
-            )
-            for start in range(0, k_tokens, k_chunk)
-        )
+        k_chunk = min(k_tokens, max_k)
+        q_chunk = max(1, ws_elems // k_chunk)
+        rounded_q = _chunked_rounded(q_end - q_start, q_chunk, q_tile)
+        rounded_k = _chunked_rounded(k_tokens, k_chunk, k_tile)
         tile_pairs += rounded_q * rounded_k
     return tile_pairs
 
