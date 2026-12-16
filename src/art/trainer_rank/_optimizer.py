@@ -278,7 +278,7 @@ def _dynamic_optim_step(
             None
             if slot.optimizer is None
             else [
-                {key: group[key] for key in ("lr", "betas", "weight_decay")}
+                {key: group[key] for key in ("lr", "betas", "eps", "weight_decay")}
                 for group in slot.optimizer.optimizer.param_groups
             ],
         )
@@ -363,6 +363,7 @@ def _dynamic_optimizer(
     for group in dynamic.optimizer.param_groups:
         group["lr"] = params.learning_rate
         group["betas"] = (params.beta1, params.beta2)
+        group["eps"] = params.eps
         group["weight_decay"] = params.weight_decay
     return dynamic
 
