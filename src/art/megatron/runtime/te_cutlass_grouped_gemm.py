@@ -547,10 +547,12 @@ def grouped_gemm_bf16(
         and int(w_bf16.shape[2]) % 8 == 0
         and len(m_splits) == num_gemms
         and all(int(s) >= 0 for s in m_splits)
+        and sum(int(s) for s in m_splits) == total_rows
     ):
-        offs = _offs_to_gpu([int(s) for s in m_splits], x_contig.device)
-        rhs = w_bf16.transpose(1, 2) if trans_w else w_bf16
-        return grouped_mm(x_contig, rhs, offs=offs)
+        with torch.no_grad():
+            offs = _offs_to_gpu([int(s) for s in m_splits], x_contig.device)
+            rhs = w_bf16.transpose(1, 2) if trans_w else w_bf16
+            return grouped_mm(x_contig, rhs, offs=offs)
 
     from transformer_engine.pytorch.cpp_extensions import general_grouped_gemm
 

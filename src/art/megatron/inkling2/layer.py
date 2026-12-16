@@ -700,10 +700,13 @@ class Inkling2TransformerLayer(TransformerLayer):
     def _get_batched_qkv_controller_weights(self) -> tuple[Tensor, Tensor]:
         ctrls = (self.controller_attn, self.controller_k, self.controller_v)
         assert ctrls[0] is not None and ctrls[1] is not None and ctrls[2] is not None
-        frozen = not any(
-            p.requires_grad
-            for c in ctrls
-            for p in (c.down_weight, c.forget_weight, c.gain_weight)
+        frozen = (
+            not torch.is_inference_mode_enabled()
+            and not any(
+                p.requires_grad
+                for c in ctrls
+                for p in (c.down_weight, c.forget_weight, c.gain_weight)
+            )
         )
         if frozen:
             key = tuple(
@@ -714,6 +717,21 @@ class Inkling2TransformerLayer(TransformerLayer):
             cached = getattr(self, "_cached_qkv_ctrl_weights", None)
             if cached is not None and cached[0] == key:
                 return cached[1], cached[2]
+            with torch.no_grad():
+                down_t = torch.stack(
+                    [c.down_weight.transpose(0, 1) for c in ctrls], dim=0
+                ).contiguous()
+                fg_t = torch.stack(
+                    [
+                        torch.cat((c.forget_weight, c.gain_weight), dim=0)
+                        .float()
+                        .transpose(0, 1)
+                        for c in ctrls
+                    ],
+                    dim=0,
+                ).contiguous()
+            self._cached_qkv_ctrl_weights = (key, down_t, fg_t)
+            return down_t, fg_t
         down_t = torch.stack(
             [c.down_weight.transpose(0, 1) for c in ctrls], dim=0
         ).contiguous()
@@ -726,8 +744,6 @@ class Inkling2TransformerLayer(TransformerLayer):
             ],
             dim=0,
         ).contiguous()
-        if frozen:
-            self._cached_qkv_ctrl_weights = (key, down_t, fg_t)
         return down_t, fg_t
 
     def _mlp_sconv(
