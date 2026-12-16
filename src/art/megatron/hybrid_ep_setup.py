@@ -201,10 +201,17 @@ def _cuda_dependency_versions(cuda_home: Path) -> tuple[str, str]:
         return version("nvidia-cuda-cccl-cu12"), version("nvidia-nvtx-cu12")
     if torch.version.cuda and torch.version.cuda.startswith("13."):
         major, minor = torch.version.cuda.split(".")[:2]
-        cccl = _output(
-            ["dpkg-query", "-W", "-f=${Version}", f"cuda-cccl-{major}-{minor}"]
-        )
-        return cccl, version("nvidia-nvtx")
+        try:
+            cccl = _output(
+                ["dpkg-query", "-W", "-f=${Version}", f"cuda-cccl-{major}-{minor}"]
+            )
+        except Exception:
+            cccl = f"toolkit-{cuda_home.resolve().name}"
+        try:
+            nvtx = version("nvidia-nvtx")
+        except Exception:
+            nvtx = f"toolkit-{cuda_home.resolve().name}"
+        return cccl, nvtx
     raise RuntimeError(f"HybridEP does not support torch CUDA {torch.version.cuda}")
 
 
