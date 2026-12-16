@@ -394,11 +394,7 @@ def _try_sm10x_torch_grouped_mm(
         ):
             return None
 
-        offs = torch.tensor(
-            list(itertools.accumulate(splits)),
-            dtype=torch.int32,
-            device=x_2d.device,
-        )
+        offs = _offs_to_gpu(splits, x_2d.device)
         rhs = w_3d.transpose(1, 2) if layout == "TN" else w_3d
         res = grouped_mm(x_2d, rhs, offs=offs)
         if accumulate:
@@ -536,9 +532,28 @@ def grouped_gemm_bf16(
                 parts.append(chunk @ w_bf16[idx])
         return torch.cat(parts, dim=0)
 
+    x_contig = x.contiguous()
+    # SM10x (Blackwell) direct zero-copy torch._grouped_mm fast path: skips 384 unbind/split views + out_2d.copy_(res)
+    grouped_mm = getattr(torch, "_grouped_mm", None)
+    if (
+        grouped_mm is not None
+        and x_contig.dtype is torch.bfloat16
+        and w_bf16.dtype is torch.bfloat16
+        and w_bf16.is_contiguous()
+        and _is_plain_tensor_or_param(x_contig)
+        and _is_plain_tensor_or_param(w_bf16)
+        and _grouped_gemm_device_capability(x_contig)[0] == 10
+        and int(w_bf16.shape[1]) % 8 == 0
+        and int(w_bf16.shape[2]) % 8 == 0
+        and len(m_splits) == num_gemms
+        and all(int(s) >= 0 for s in m_splits)
+    ):
+        offs = _offs_to_gpu([int(s) for s in m_splits], x_contig.device)
+        rhs = w_bf16.transpose(1, 2) if trans_w else w_bf16
+        return grouped_mm(x_contig, rhs, offs=offs)
+
     from transformer_engine.pytorch.cpp_extensions import general_grouped_gemm
 
-    x_contig = x.contiguous()
     out = torch.empty((total_rows, out_dim), device=x.device, dtype=x.dtype)
     w_list = list(w_bf16.unbind(0))
     x_list = list(torch.split(x_contig, m_splits, dim=0))
@@ -555,6 +570,14 @@ def grouped_gemm_bf16(
         single_output=False,
     )
     return out
+
+
+def _offs_to_gpu(splits: list[int], device: Any) -> Any:
+    """Copy cumulative int32 split offsets to GPU via pinned memory (non-blocking)."""
+    torch = _torch()
+    acc = list(itertools.accumulate(splits))
+    cpu = torch.tensor(acc, dtype=torch.int32, pin_memory=True)
+    return cpu.to(device=device, non_blocking=True)
 
 
 def _torch() -> Any:

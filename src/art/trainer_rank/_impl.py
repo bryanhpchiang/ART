@@ -6417,6 +6417,7 @@ class TrainerRank:
         }
         handler = self.runtime.model_support_handler
         provider = self.runtime.provider
+        uses_generic_cp = bool(getattr(handler, "uses_generic_cp_attention", True))
         prepared = prepare_cp_micro(
             micro=sparse_micro,
             topology=topology,
@@ -6429,8 +6430,13 @@ class TrainerRank:
             cp_rank=ps.get_context_parallel_rank(),
             build_gdn_execution_spec=handler.build_gdn_execution_spec,
             gdn_planner_config=_gdn_planner_config_for_provider(provider, handler),
-            block_mask_variants=_art_flex_cp_block_mask_variants(provider, self.device),
+            block_mask_variants=(
+                _art_flex_cp_block_mask_variants(provider, self.device)
+                if uses_generic_cp
+                else None
+            ),
             target_device=self.device,
+            prepare_execution_state=uses_generic_cp,
             model_support_handler=handler,
             attention_head_dim=provider.kv_channels,
             attention_value_head_dim=provider.kv_channels,

@@ -302,15 +302,20 @@ class Inkling2SelfAttention(MegatronModule):
         sink = _linear(self.attn_sink_proj, xq, None)
 
         if self.is_local:
+            kw, vw = self.k_sconv_weight, self.v_sconv_weight
+            if not (kw.requires_grad or vw.requires_grad):
+                sconv_key = (id(kw), kw._version, id(vw), vw._version, kw.device, kw.dtype)
+                cached_sconv = getattr(self, "_cached_kv_sconv_weight", None)
+                if cached_sconv is not None and cached_sconv[0] == sconv_key:
+                    kv_sconv_w = cached_sconv[1]
+                else:
+                    kv_sconv_w = torch.cat((kw.squeeze(1), vw.squeeze(1)), dim=0).contiguous()
+                    self._cached_kv_sconv_weight = (sconv_key, kv_sconv_w)
+            else:
+                kv_sconv_w = torch.cat((kw.squeeze(1), vw.squeeze(1)), dim=0)
             kv_conv = static_short_conv(
                 torch.cat((key, value), dim=-1),
-                torch.cat(
-                    (
-                        self.k_sconv_weight.squeeze(1),
-                        self.v_sconv_weight.squeeze(1),
-                    ),
-                    dim=0,
-                ),
+                kv_sconv_w,
                 positions,
                 halo=sconv_halo,
             )
@@ -365,6 +370,18 @@ class Inkling2SelfAttention(MegatronModule):
             key_attn = key
             value_attn = value
 
+        rel_proj_p = self.rel_logits_proj
+        if not rel_proj_p.requires_grad:
+            rp_key = (id(rel_proj_p), rel_proj_p._version, rel_proj_p.device, rel.dtype)
+            cached_rp = getattr(self, "_cached_rel_logits_proj", None)
+            if cached_rp is not None and cached_rp[0] == rp_key:
+                rel_proj_t = cached_rp[1]
+            else:
+                rel_proj_t = rel_proj_p.to(rel.dtype)
+                self._cached_rel_logits_proj = (rp_key, rel_proj_t)
+        else:
+            rel_proj_t = rel_proj_p.to(rel.dtype)
+
         attn_out = relative_sink_flex_attention(
             query,
             key_attn,
@@ -372,7 +389,7 @@ class Inkling2SelfAttention(MegatronModule):
             None,
             sink_bhs,
             rel=rel,
-            rel_logits_proj=self.rel_logits_proj.to(rel.dtype),
+            rel_logits_proj=rel_proj_t,
             q_depths=state.q_depths,
             kv_depths=kv_depths,
             q_seg_ids=state.q_seg_ids,

@@ -94,6 +94,7 @@ class Inkling2Handler(DefaultMoeHandler):
     key = "inkling2"
     is_moe = True
     cp_supported = True
+    uses_generic_cp_attention = False
     native_vllm_lora_status: NativeVllmLoraStatus = "validated"
     supports_lora_layout = True
 
