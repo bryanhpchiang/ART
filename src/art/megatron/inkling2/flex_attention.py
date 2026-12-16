@@ -440,7 +440,7 @@ def _plan_flex_head_chunks(
     n_kv: int,
     pad_q_len: int,
     extent: int,
-    max_rel_elems: int = 1_900_000_000,
+    max_rel_elems: int = 1 << 30,
 ) -> list[tuple[int, int, int, int]]:
     """Partition ``(n_q, n_kv)`` into uniform GQA head chunks so ``rel_logits`` stays < 2^30 elems.
 

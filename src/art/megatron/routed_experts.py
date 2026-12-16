@@ -660,11 +660,19 @@ def prepare_routes(
                         uids, sequence_parallel=sp
                     )
                     valid = (local >= 0) & (local < route_count)
-                    clamped = local.clamp(0, route_count - 1)
-                    invalid = None if bool(valid.all()) else ~valid
-                    local_compact = routes.index_select(0, clamped).contiguous()
-                    gpu_compact = local_compact.to(device=device, non_blocking=True)
-                    gpu_all_layers = gpu_compact.permute(1, 0, 2).contiguous().to(dtype=torch.int64)
+                    if route_count > 0:
+                        clamped = local.clamp(0, route_count - 1)
+                        invalid = None if bool(valid.all()) else ~valid
+                        local_compact = routes.index_select(0, clamped).contiguous()
+                        gpu_compact = local_compact.to(device=device, non_blocking=True)
+                        gpu_all_layers = gpu_compact.permute(1, 0, 2).contiguous().to(dtype=torch.int64)
+                    else:
+                        invalid = torch.ones_like(local, dtype=torch.bool)
+                        gpu_all_layers = torch.empty(
+                            (routes.shape[1], local.numel(), topk),
+                            dtype=torch.int64,
+                            device=device,
+                        )
                     if invalid is not None:
                         inv_gpu = invalid.to(device=device, non_blocking=True)
                         placeholder = torch.arange(topk, dtype=torch.int64, device=device)

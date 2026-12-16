@@ -3363,8 +3363,9 @@ class TrainerRank:
         elif not selected_rows:
             rows = 0
         else:
+            min_pos = min(int(r.min()) for r in selected_rows)
             max_pos = max(int(r.max()) for r in selected_rows)
-            if max_pos < 4_000_000:
+            if min_pos >= 0 and max_pos < 4_000_000:
                 seen = np.zeros(max_pos + 1, dtype=np.bool_)
                 for r in selected_rows:
                     seen[r] = True
@@ -5131,19 +5132,16 @@ class TrainerRank:
                     tensors.append(tensor)
         grad_flags = [False for _ in tensors]
         if torch.is_grad_enabled() and tensors:
-            if hidden_by_row.requires_grad:
-                grad_flags = [tensor.is_floating_point() for tensor in tensors]
-            else:
-                flags = torch.tensor(
-                    [
-                        tensor.is_floating_point() and tensor.requires_grad
-                        for tensor in tensors
-                    ],
-                    device=hidden_by_row.device,
-                    dtype=torch.int32,
-                )
-                dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)
-                grad_flags = flags.tolist()
+            flags = torch.tensor(
+                [
+                    tensor.is_floating_point() and tensor.requires_grad
+                    for tensor in tensors
+                ],
+                device=hidden_by_row.device,
+                dtype=torch.int32,
+            )
+            dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)
+            grad_flags = flags.tolist()
         needs_grad = iter(grad_flags)
 
         gathered_target_logprobs: list[torch.Tensor | None] | None = None
