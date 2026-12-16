@@ -165,7 +165,7 @@ def _flex_kernel_options(
         return None
     major, _minor = torch.cuda.get_device_capability(device)
     if major == 10 and head_dim <= 128:
-        if dtype in (torch.bfloat16, torch.float16):
+        if dtype in (torch.bfloat16, torch.float16) and os.environ.get("ART_INKLING2_FLEX_TMA", "1") != "0":
             return dict(_BLACKWELL_BF16_KERNEL_OPTIONS)
         return dict(_BLACKWELL_BACKWARD_KERNEL_OPTIONS)
     if major == 9 and head_dim <= 128:

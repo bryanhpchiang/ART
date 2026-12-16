@@ -6433,7 +6433,7 @@ class TrainerRank:
             block_mask_variants=(
                 _art_flex_cp_block_mask_variants(provider, self.device)
                 if uses_generic_cp
-                else None
+                else ()
             ),
             target_device=self.device,
             prepare_execution_state=uses_generic_cp,
